@@ -18,6 +18,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     strategy:
+      fail-fast: false
       matrix:
         arch: [arm64, x64]
     steps:
@@ -51,58 +52,3 @@ jobs:
           compression-level: 0
           path: native/target/RSCode.app.zip
           if-no-files-found: error
-
-  reh:
-    name: REH linux-${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          save-rust-cache: false
-          build-exthost: 'false'
-      - name: Build remote extension host server
-        run: bun port/tools/build/build-reh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reh-linux-${{ matrix.arch }}
-          retention-days: 7
-          compression-level: 0
-          path: native/target/reh/dist/*.tar.gz
-          if-no-files-found: error
-
-  publish:
-    needs: [build, reh]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          path: artifacts
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: remote-ssh-v1.151.0.3
-        run: |
-          mkdir -p dist
-          cp artifacts/unsigned-darwin-arm64/RSCode.app.zip dist/RSCode-1.151.0.3-darwin-arm64.zip
-          cp artifacts/unsigned-darwin-x64/RSCode.app.zip dist/RSCode-1.151.0.3-darwin-x64.zip
-          cp artifacts/reh-linux-x64/*.tar.gz dist/
-          cp artifacts/reh-linux-arm64/*.tar.gz dist/
-          ls -la dist
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Remote-SSH build v1.151.0.3" --notes "RSCode built from feat/remote-ssh with Remote-SSH support (unsigned macOS apps + Linux REH servers)." --prerelease
-          gh release upload "$TAG" dist/* --clobber
