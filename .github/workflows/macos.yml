@@ -15,7 +15,6 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
     runs-on: macos-26
     timeout-minutes: 180
     strategy:
@@ -48,74 +47,62 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-darwin-${{ matrix.arch }}
-          retention-days: 1
+          retention-days: 7
           compression-level: 0
           path: native/target/RSCode.app.zip
           if-no-files-found: error
 
-  sign:
-    needs: build
-    runs-on: macos-26
-    environment: macos-signing
-    timeout-minutes: 120
+  reh:
+    name: REH linux-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: ./.github/actions/setup
         with:
-          bun-version: 1.4.5
-          no-cache: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: unsigned-darwin-*
-          path: inputs
-      - name: Sign, notarize and verify both apps
-        env:
-          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: port/tools/macos/macos-sign
+          save-rust-cache: false
+          build-exthost: 'false'
+      - name: Build remote extension host server
+        run: bun port/tools/build/build-reh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: darwin-arm64
-          path: |
-            release/arm64/*.zip
-            release/arm64/*.json
+          name: reh-linux-${{ matrix.arch }}
+          retention-days: 7
           compression-level: 0
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: darwin-x64
-          path: |
-            release/x64/*.zip
-            release/x64/*.json
-          compression-level: 0
+          path: native/target/reh/dist/*.tar.gz
           if-no-files-found: error
 
-  disk-image:
-    needs: sign
-    runs-on: macos-26
-    strategy:
-      matrix:
-        arch: [arm64, x64]
+  publish:
+    needs: [build, reh]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: darwin-${{ matrix.arch }}
-          path: release
-      - name: Build and verify disk image from signed update ZIP
+          path: artifacts
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: remote-ssh-v1.151.0.3
         run: |
-          command -v uvx >/dev/null || brew install uv
-          port/tools/macos/release-dmg release/RSCode-*-darwin-${{ matrix.arch }}.zip
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: darwin-${{ matrix.arch }}-dmg
-          path: release/*.dmg
-          compression-level: 0
-          if-no-files-found: error
+          mkdir -p dist
+          cp artifacts/unsigned-darwin-arm64/RSCode.app.zip dist/RSCode-1.151.0.3-darwin-arm64.zip
+          cp artifacts/unsigned-darwin-x64/RSCode.app.zip dist/RSCode-1.151.0.3-darwin-x64.zip
+          cp artifacts/reh-linux-x64/*.tar.gz dist/
+          cp artifacts/reh-linux-arm64/*.tar.gz dist/
+          ls -la dist
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Remote-SSH build v1.151.0.3" --notes "RSCode built from feat/remote-ssh with Remote-SSH support (unsigned macOS apps + Linux REH servers)." --prerelease
+          gh release upload "$TAG" dist/* --clobber
